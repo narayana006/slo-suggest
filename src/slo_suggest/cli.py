@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
+from . import discover as discovery
 from .analyze import analyze, filter_requests
 from .logs import parse_lines
 from .render import (
@@ -52,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--duration-metric", default=defaults.duration, help="latency histogram name")
     s.add_argument("--service-label", default=defaults.service_label, help="label holding the service")
     s.add_argument("--status-label", default=defaults.status_label, help="label holding the HTTP status")
+    d = commands.add_parser(
+        "discover",
+        help="list candidate SLIs found in a Prometheus text-format metrics dump",
+    )
+    d.add_argument("--metrics", required=True, metavar="FILE", help="metrics dump, or - for stdin")
+    d.add_argument("--format", choices=("text", "json"), default="text", help="report format")
     return parser
 
 
@@ -65,6 +72,9 @@ def main(
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = build_parser().parse_args(argv)
+
+    if args.command == "discover":
+        return run_discover(args, stdin, stdout, stderr)
 
     if args.latency_threshold is not None and args.latency_threshold <= 0:
         print("error: --latency-threshold must be greater than 0", file=stderr)
@@ -116,3 +126,19 @@ def main(
         print(f"Wrote {slo_path}", file=stderr)
         print(f"Wrote {rules_path}", file=stderr)
     return 0 if analysis.suggestions else 1
+
+
+def run_discover(args, stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
+    try:
+        if args.metrics == "-":
+            families = discovery.parse_exposition(stdin)
+        else:
+            with open(args.metrics, encoding="utf-8", errors="replace") as handle:
+                families = discovery.parse_exposition(handle)
+    except OSError as exc:
+        print(f"error: cannot read {args.metrics}: {exc.strerror or exc}", file=stderr)
+        return 2
+    candidates = discovery.find_candidates(families)
+    render = discovery.render_json if args.format == "json" else discovery.render_text
+    print(render(candidates, len(families)), file=stdout)
+    return 0 if candidates else 1

@@ -2,7 +2,7 @@
 
 Read an access log, measure how your service actually performed, and get suggested availability and latency SLO targets, written out as OpenSLO YAML and Prometheus burn-rate alert rules.
 
-> **Status: first working version.** The log-based path works today: availability and latency SLIs from access logs, target suggestions, OpenSLO YAML and multi-window burn-rate alert rules. It does **not** yet connect to Prometheus or Datadog, and it does not discover SLIs from metric names; see the [checklist](#feature-checklist).
+> **Status: first working version.** The log-based path works today: availability and latency SLIs from access logs, target suggestions, OpenSLO YAML and multi-window burn-rate alert rules. A `discover` command lists candidate SLIs in a Prometheus metrics dump. It does **not** yet connect to Prometheus or Datadog; see the [checklist](#feature-checklist).
 
 ## Install
 
@@ -86,6 +86,39 @@ and the first of its three alerts:
           slo: checkout-availability
 ```
 
+## Discover candidate SLIs
+
+Save a `/metrics` response and point `discover` at it. It reads the file only and never contacts your metrics system.
+
+```bash
+slo-suggest discover --metrics examples/metrics.txt
+```
+
+```
+Read 5 metric families; 3 candidate SLI(s):
+
+Availability SLI: grpc_server_handled_total
+  good events:  grpc_server_handled_total{grpc_code="OK"}
+  total events: grpc_server_handled_total
+  service label: job
+  note: good means gRPC status OK
+
+Latency SLI: http_request_duration_seconds
+  buckets (le): 0.1, 0.25, 0.5, 1
+  good events:  http_request_duration_seconds_bucket{le="<threshold>"}
+  total events: http_request_duration_seconds_count
+  service label: service
+  note: latency histogram
+
+Availability SLI: http_requests_total
+  good events:  http_requests_total{code!~"5.."}
+  total events: http_requests_total
+  service label: service
+  note: good means the status is not 5xx
+```
+
+Counters with a status label (`code`, `status`, `status_code`, `response_code`, `http_status`, `grpc_code`) and a request-like name become availability candidates. Histograms with a latency-like name become latency candidates. Use `--format json` for machine-readable output; use `-` to read stdin. Exit status is 1 when nothing is found, 2 when the file cannot be read. Discovery is name-based and heuristic: review each candidate, and pass its metric names to `suggest` with `--requests-metric` and `--duration-metric`.
+
 ## How targets are chosen
 
 The suggestions are simple arithmetic, not a model, so you can check them by hand.
@@ -137,7 +170,7 @@ Each line is detected on its own, so mixed files work. Lines that cannot be pars
 - [x] Suggest targets based on historical performance
 - [x] Generate OpenSLO YAML
 - [x] Generate multi-window burn-rate alert rules (Prometheus rule format)
-- [ ] Discover candidate SLIs from metric names and labels
+- [x] Discover candidate SLIs from metric names and labels
 - [ ] Prometheus and Datadog adapters (query history directly instead of reading a log)
 
 ## Limitations

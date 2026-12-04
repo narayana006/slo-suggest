@@ -266,3 +266,42 @@ def test_cli_out_with_too_little_data_writes_nothing(tmp_path):
     )
     assert code == 1 and "no files were written" in err
     assert not out_dir.exists()
+
+
+# --- metric discovery ------------------------------------------------------
+
+METRICS = Path(__file__).parent.parent / "examples" / "metrics.txt"
+
+
+def test_discover_finds_availability_and_latency_candidates():
+    from slo_suggest.discover import find_candidates, parse_exposition
+
+    families = parse_exposition(METRICS.read_text().splitlines())
+    found = {(c.kind, c.metric): c for c in find_candidates(families)}
+    assert set(found) == {
+        ("availability", "http_requests_total"),
+        ("availability", "grpc_server_handled_total"),
+        ("latency", "http_request_duration_seconds"),
+    }
+    assert found[("availability", "http_requests_total")].good_values == 'code!~"5.."'
+    assert found[("availability", "grpc_server_handled_total")].good_values == 'grpc_code="OK"'
+    assert found[("availability", "grpc_server_handled_total")].service_label == "job"
+    assert found[("latency", "http_request_duration_seconds")].buckets == (0.1, 0.25, 0.5, 1.0)
+
+
+def test_discover_ignores_unrelated_metrics():
+    from slo_suggest.discover import find_candidates, parse_exposition
+
+    text = "# TYPE go_goroutines gauge\ngo_goroutines 3\n# TYPE cpu_seconds_total counter\ncpu_seconds_total 1\n"
+    assert find_candidates(parse_exposition(text.splitlines())) == []
+
+
+def test_discover_cli_text_json_and_exit_codes(tmp_path):
+    code, out, _ = run(["discover", "--metrics", str(METRICS)])
+    assert code == 0 and "Latency SLI: http_request_duration_seconds" in out
+    code, out, _ = run(["discover", "--metrics", str(METRICS), "--format", "json"])
+    assert code == 0 and len(json.loads(out)["candidates"]) == 3
+    code, out, _ = run(["discover", "--metrics", "-"], stdin_text="go_goroutines 3\n")
+    assert code == 1 and "no candidate SLIs" in out
+    code, _, err = run(["discover", "--metrics", str(tmp_path / "missing")])
+    assert code == 2 and "cannot read" in err

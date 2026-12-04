@@ -1,0 +1,21 @@
+# HELP http_requests_total Total HTTP requests.
+# TYPE http_requests_total counter
+http_requests_total{service="checkout",code="200",method="GET"} 18234
+http_requests_total{service="checkout",code="404",method="GET"} 112
+http_requests_total{service="checkout",code="503",method="POST"} 9
+# HELP http_request_duration_seconds Request latency.
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{service="checkout",le="0.1"} 12000
+http_request_duration_seconds_bucket{service="checkout",le="0.25"} 17500
+http_request_duration_seconds_bucket{service="checkout",le="0.5"} 18200
+http_request_duration_seconds_bucket{service="checkout",le="1"} 18340
+http_request_duration_seconds_bucket{service="checkout",le="+Inf"} 18355
+http_request_duration_seconds_sum{service="checkout"} 2411.5
+http_request_duration_seconds_count{service="checkout"} 18355
+# TYPE grpc_server_handled_total counter
+grpc_server_handled_total{job="payments",grpc_code="OK",grpc_method="Charge"} 900
+grpc_server_handled_total{job="payments",grpc_code="Internal",grpc_method="Charge"} 3
+# TYPE process_cpu_seconds_total counter
+process_cpu_seconds_total 42.1
+# TYPE go_goroutines gauge
+go_goroutines 31
