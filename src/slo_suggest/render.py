@@ -169,12 +169,15 @@ def render_alert_rules(analysis: Analysis, metrics: MetricNames) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_text(analysis: Analysis, lines_read: int, skipped: int) -> str:
+def render_text(analysis: Analysis, lines_read: int | None, skipped: int) -> str:
     out = [f"Service: {analysis.service}"]
     span = ""
     if analysis.first_seen and analysis.last_seen:
         span = f", {analysis.first_seen[:16]} to {analysis.last_seen[:16]} UTC"
-    out.append(f"Requests analysed: {analysis.requests} ({skipped} of {lines_read} lines skipped){span}")
+    if lines_read is None:
+        out.append(f"Requests analysed: {analysis.requests}{span}")
+    else:
+        out.append(f"Requests analysed: {analysis.requests} ({skipped} of {lines_read} lines skipped){span}")
     if not analysis.suggestions:
         out.append("")
         out.append("No requests found, so there is nothing to suggest.")
@@ -185,8 +188,9 @@ def render_text(analysis: Analysis, lines_read: int, skipped: int) -> str:
             out.append("Availability SLI: requests that do not return a 5xx status")
         else:
             out.append(f"Latency SLI: requests answered within {duration_label(s.threshold)}")
-            pct = "  ".join(f"{k} {duration_label(v)}" for k, v in s.percentiles.items())
-            out.append(f"  percentiles:  {pct}")
+            if s.percentiles:
+                pct = "  ".join(f"{k} {duration_label(v)}" for k, v in s.percentiles.items())
+                out.append(f"  percentiles:  {pct}")
         out.append(f"  observed:     {s.observed:.3%} ({s.good} of {s.total} good)")
         if s.target is None:
             out.append(f"  suggested:    none ({s.reason})")
@@ -201,7 +205,7 @@ def render_text(analysis: Analysis, lines_read: int, skipped: int) -> str:
     return "\n".join(out)
 
 
-def render_json(analysis: Analysis, lines_read: int, skipped: int) -> str:
+def render_json(analysis: Analysis, lines_read: int | None, skipped: int) -> str:
     payload = {
         "service": analysis.service,
         "requests": analysis.requests,

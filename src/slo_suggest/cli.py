@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from collections.abc import Sequence
@@ -13,6 +14,8 @@ from . import __version__
 from . import discover as discovery
 from .analyze import analyze, filter_requests
 from .logs import parse_lines
+from .prometheus import PrometheusClient, PrometheusError
+from .prometheus import measure as measure_prometheus
 from .render import (
     MetricNames,
     render_alert_rules,
@@ -34,7 +37,14 @@ def build_parser() -> argparse.ArgumentParser:
         "suggest",
         help="measure availability and latency in an access log and suggest SLO targets",
     )
-    s.add_argument("--logs", required=True, metavar="FILE", help="access log, or - for stdin")
+    source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--logs", metavar="FILE", help="access log, or - for stdin")
+    source.add_argument(
+        "--prometheus",
+        metavar="URL",
+        help="query this Prometheus server (read-only) instead of reading a log; "
+        "set SLO_SUGGEST_PROMETHEUS_TOKEN to send a bearer token",
+    )
     s.add_argument("--service", required=True, help="service name used in the generated files")
     s.add_argument("--out", metavar="DIR", help="write OpenSLO YAML and alert rules here")
     s.add_argument("--format", choices=("text", "json"), default="text", help="report format")
@@ -85,28 +95,42 @@ def main(
     except re.error as exc:
         print(f"error: --exclude-path is not a valid regular expression: {exc}", file=stderr)
         return 2
-    try:
-        if args.logs == "-":
-            parsed = parse_lines(stdin)
-        else:
-            with open(args.logs, encoding="utf-8", errors="replace") as handle:
-                parsed = parse_lines(handle)
-    except OSError as exc:
-        print(f"error: cannot read {args.logs}: {exc.strerror or exc}", file=stderr)
-        return 2
-
-    requests = filter_requests(parsed.requests, args.service, args.exclude_path)
-    analysis = analyze(requests, args.service, args.latency_threshold)
+    metrics = MetricNames(
+        requests=args.requests_metric,
+        duration=args.duration_metric,
+        service_label=args.service_label,
+        status_label=args.status_label,
+    )
+    if args.prometheus:
+        if args.exclude_path:
+            print("error: --exclude-path only applies to --logs", file=stderr)
+            return 2
+        try:
+            client = PrometheusClient(args.prometheus, os.environ.get("SLO_SUGGEST_PROMETHEUS_TOKEN"))
+            analysis = measure_prometheus(
+                client, args.service, metrics, args.window, args.latency_threshold
+            )
+        except PrometheusError as exc:
+            print(f"error: {exc}", file=stderr)
+            return 2
+        lines_read, skipped = None, 0
+    else:
+        try:
+            if args.logs == "-":
+                parsed = parse_lines(stdin)
+            else:
+                with open(args.logs, encoding="utf-8", errors="replace") as handle:
+                    parsed = parse_lines(handle)
+        except OSError as exc:
+            print(f"error: cannot read {args.logs}: {exc.strerror or exc}", file=stderr)
+            return 2
+        requests = filter_requests(parsed.requests, args.service, args.exclude_path)
+        analysis = analyze(requests, args.service, args.latency_threshold)
+        lines_read, skipped = parsed.lines, parsed.skipped
     render = render_json if args.format == "json" else render_text
-    print(render(analysis, parsed.lines, parsed.skipped), file=stdout)
+    print(render(analysis, lines_read, skipped), file=stdout)
 
     if args.out:
-        metrics = MetricNames(
-            requests=args.requests_metric,
-            duration=args.duration_metric,
-            service_label=args.service_label,
-            status_label=args.status_label,
-        )
         openslo = render_openslo(analysis, metrics, args.window)
         rules = render_alert_rules(analysis, metrics)
         if not openslo:

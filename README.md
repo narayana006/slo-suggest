@@ -2,7 +2,7 @@
 
 Read an access log, measure how your service actually performed, and get suggested availability and latency SLO targets, written out as OpenSLO YAML and Prometheus burn-rate alert rules.
 
-> **Status: first working version.** The log-based path works today: availability and latency SLIs from access logs, target suggestions, OpenSLO YAML and multi-window burn-rate alert rules. A `discover` command lists candidate SLIs in a Prometheus metrics dump. It does **not** yet connect to Prometheus or Datadog; see the [checklist](#feature-checklist).
+> **Status: first working version.** The log-based path works today: availability and latency SLIs from access logs, target suggestions, OpenSLO YAML and multi-window burn-rate alert rules. A `discover` command lists candidate SLIs in a Prometheus metrics dump, and `suggest --prometheus URL` measures the same SLIs straight from a Prometheus server with read-only queries. There is no Datadog adapter yet; see the [checklist](#feature-checklist).
 
 ## Install
 
@@ -86,6 +86,41 @@ and the first of its three alerts:
           slo: checkout-availability
 ```
 
+## Query Prometheus instead of a log
+
+If your service already exports `http_requests_total` and a `http_request_duration_seconds` histogram, skip the log and ask Prometheus:
+
+```bash
+slo-suggest suggest --prometheus http://prometheus.internal:9090 --service checkout --out slo
+```
+
+It only issues `GET /api/v1/query` requests, three of them, each using `increase()` over `--window` (default 30d):
+
+- total requests: `sum(increase(http_requests_total{service="checkout"}[30d]))`
+- 5xx requests: the same with `code=~"5.."`
+- latency buckets: `sum by (le) (increase(http_request_duration_seconds_bucket{service="checkout"}[30d]))`
+
+The latency threshold is the smallest real histogram bucket that covers at least 95% of requests, so the generated query always points at a bucket that exists. `--latency-threshold` must match one of your bucket bounds. Targets are chosen by the same rules as for logs. Set `SLO_SUGGEST_PROMETHEUS_TOKEN` to send a bearer token. The metric and label options (`--requests-metric` and friends) apply to the queries too.
+
+Output from the test suite's stub server, which returns canned numbers (so the figures are not real traffic):
+
+```
+Service: checkout
+Requests analysed: 1000, 2026-11-05T21:02 to 2026-12-05T21:02 UTC
+
+Availability SLI: requests that do not return a 5xx status
+  observed:     99.900% (999 of 1000 good)
+  suggested:    99% over 30 days
+  why:          observed failures use 10% of this target's error budget; a stricter target needs more than 1000 requests to justify
+
+Latency SLI: requests answered within 500ms
+  observed:     99.000% (990 of 1000 good)
+  suggested:    95% over 30 days
+  why:          observed failures use 20% of this target's error budget
+```
+
+Differences from the log path: no percentiles and no daily check (only window totals are queried), and `--exclude-path` is not available (filter with your own labels or recording rules instead). `--logs` and `--prometheus` are mutually exclusive. Exit status 2 means Prometheus was unreachable, answered with an error, or the window or bucket was invalid. This path has been tested against stubbed responses and a local test server, not against a live Prometheus.
+
 ## Discover candidate SLIs
 
 Save a `/metrics` response and point `discover` at it. It reads the file only and never contacts your metrics system.
@@ -141,12 +176,13 @@ If even 90% leaves no headroom, or there are too few requests, no target is sugg
 ## Usage
 
 ```
-slo-suggest suggest --logs FILE --service NAME [options]
+slo-suggest suggest (--logs FILE | --prometheus URL) --service NAME [options]
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `--logs FILE` | Access log to read. `-` reads standard input. |
+| `--prometheus URL` | Measure from a Prometheus server instead (see above). |
 | `--service NAME` | Service name used in the generated names and queries. If log lines carry a `service` field, lines for other services are dropped. |
 | `--out DIR` | Write `NAME.openslo.yaml` and `NAME.burn-rate-rules.yaml` into `DIR`. Without it, only the report is printed. |
 | `--format json` | Print the report as JSON instead of text. |
@@ -171,17 +207,18 @@ Each line is detected on its own, so mixed files work. Lines that cannot be pars
 - [x] Generate OpenSLO YAML
 - [x] Generate multi-window burn-rate alert rules (Prometheus rule format)
 - [x] Discover candidate SLIs from metric names and labels
-- [ ] Prometheus and Datadog adapters (query history directly instead of reading a log)
+- [x] Prometheus adapter (query history directly instead of reading a log)
+- [ ] Datadog adapter
 
 ## Limitations
 
-- The generated queries are templates. The tool never contacts your metrics system, so it cannot check that `http_requests_total` or your histogram exists, or that the label names match. Set them with the metric options and review the files before applying them.
+- The generated queries are templates. The generated files are never checked against your metrics system (even `--prometheus` only reads totals), so it cannot confirm that `http_requests_total` or your histogram exists, or that the label names match. Set them with the metric options and review the files before applying them.
 - The latency query needs a histogram bucket at the chosen threshold. Client libraries also format whole-number bucket labels differently (`le="1"` or `le="1.0"`); the tool writes `1`.
 - A target is only as good as the log behind it. Two weeks of quiet traffic says little about a peak season. Treat the suggestion as a starting point for a conversation.
 - One service-wide SLO per indicator. There is no per-endpoint breakdown yet; use `--exclude-path` or pre-filter the log.
 - The whole log is read into memory. Tens of millions of lines will need sampling first.
 - Burn-rate thresholds are the standard ones for a 30-day window and are not rescaled if you change `--window`.
-- Datadog monitors are not generated.
+- Datadog is not supported, as a source or as generated monitors.
 
 ## Development
 
